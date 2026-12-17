@@ -671,6 +671,10 @@ async def serve(ws, *, actor, watch, close_code) -> None:
         from beeverforge.registry import ProjectRegistry
 
         name = str(asked.get("project") or "").strip()
+        grant = getattr(actor, "project_grant", None)
+        if grant and name not in grant.readable:
+            await _tell({"kind": "refused", "why": "Project access denied"})
+            return
         try:
             project = await asyncio.to_thread(ProjectRegistry().get, name)
         except KeyError:

@@ -836,6 +836,11 @@ body.ps{overflow:hidden}
   .pv.sideopen .pv-side{display:flex;position:fixed;inset:var(--hdr,69px) 0 0 12%;z-index:30;box-shadow:var(--shadow-3);background:var(--card)}
   .pv.railopen .pv-scrim,.pv.sideopen .pv-scrim{display:block;position:fixed;inset:var(--hdr,69px) 0 0 0;z-index:29;background:rgba(0,0,0,.5)}
   .pv-drawer-only{display:inline-flex}.pv-long{display:none}.pv-sugg{grid-template-columns:1fr}.pv-thread{padding:16px 12px 8px}.pv-composer{padding:8px 10px 12px}}
+body.team :is(#registerProject, [id^="pickup-"], #scanBtn, #floorCtl,
+  [data-act="openPromote"], [data-act="mergeGate"], [data-act="decide"],
+  [data-act="dismissJob"], [data-act="actJob"], [data-act="actJobChoice"]){
+  display:none !important;
+}
 </style>
 </head>
 <body>
@@ -1182,6 +1187,7 @@ async function boot(){
   ensureVisitor(); // this browser's own conversation with the product role, until somebody is known
   paintThemeButton();  // painted before any fetch: a slow API must not leave the switch mislabelled
   me=await api("/api/whoami").catch(()=>null);
+  if(me && Array.isArray(me.read_only_projects))document.body.classList.add("team");
   paintSession();   // before either page is drawn: both have a session, so both get the way out
   // THE ADDRESS DECIDES THE SURFACE (#562). `/p/<project>/board` is the board, and the product
   // owner reaches it with the credential they hold, read only. A card or preview link still opens
@@ -1215,8 +1221,10 @@ async function boot(){
   // harmless) while SSE is healthy; the guaranteed floor when it isn't.
   setInterval(loadEngine,20000);
   setInterval(tickTimers,1000);   // live elapsed timers
-  pollBudget(); setInterval(pollBudget,60000);  // the trackers' API budget (why a card might wait)
-  pollCoordinator(); setInterval(pollCoordinator,6000);  // the tech-lead's narrated updates → toasts
+  if(!me || !Array.isArray(me.read_only_projects)){
+    pollBudget(); setInterval(pollBudget,60000);
+    pollCoordinator(); setInterval(pollCoordinator,6000);
+  }
   loadInbox(); setInterval(loadInbox,15000);  // ZONE A — 'does anything need me?', answered first
   streamConnect();   // pushes what changed; the timers above stay as the floor if it cannot connect
 }
@@ -3835,8 +3843,12 @@ function renderProject(name){
         style="max-width:280px;font-family:var(--ui);padding:7px 11px">
       <span class="rule"></span><span class="cnt" id="recCnt">0</span></div>
     <div id="recent"></div>`;
-  loadCockpit(name);
-  mountChat(name);
+  if(typeof me!=="undefined" && me && Array.isArray(me.read_only_projects)){
+    $("#cockpit").innerHTML = `<button class="btn sm" onclick="openBoard()">Open board${me.read_only_projects.includes(name)?" · read only":""}</button>`;
+  }else{
+    loadCockpit(name);
+    mountChat(name);
+  }
   loadJournalRuns(name);   // the durable half of Recent runs — see mergeRecent
   refreshProject();
 }
@@ -5488,6 +5500,9 @@ async function openBoard(project){
     : "this deployment has no project to show a board for"); return; }
   closeBoard(false);
   _bd.project = name;
+  if(typeof me!=="undefined" && me && Array.isArray(me.read_only_projects)){
+    _boardReadOnly = productOnly() || me.read_only_projects.includes(name);
+  }
   const el = $("#boardview");
   el.classList.add("on");
   el.innerHTML = `<div class="bhead"><h2>Board</h2><span class="sub">loading…</span></div>`;
@@ -5613,7 +5628,9 @@ function paintBoard(){
       <h2>Board</h2>
       <span class="sub">${esc(_bd.project)} · read only</span>
       <div class="spacer" style="flex:1"></div>
-      <a class="btn ghost" href="/product/${encodeURIComponent(_bd.project)}">product page</a>
+      ${me && Array.isArray(me.read_only_projects) && !productOnly()
+        ? `<button class="btn ghost" onclick="closeBoard()">close ✕</button>`
+        : `<a class="btn ghost" href="/product/${encodeURIComponent(_bd.project)}">product page</a>`}
       ${(me&&me.logout)?`<a class="btn ghost" href="${esc(safeUrl(me.logout))}">Sign out</a>`:""}
     </div>${movedNotice("the board, read only")}` : `<div class="bhead">
       <h2>Board</h2>
@@ -5688,7 +5705,8 @@ function _bwire(){
     // board's own drawer, read only: it went to the product page's home, whose side pane is a
     // closed drawer at <=1180 px, so a click showed nothing at all
     view.querySelectorAll(".k").forEach(k=>{
-      const open=()=>boardReadCard(k.dataset.ref);
+      const open=()=>typeof me!=="undefined" && me && Array.isArray(me.read_only_projects) && !productOnly()
+        ? boardOpenCard(k.dataset.ref) : boardReadCard(k.dataset.ref);
       k.addEventListener("click", open);
       k.addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); open(); } });
     });
@@ -6144,6 +6162,10 @@ function paintCard(){
   if(!drawer || !c || String(c.ref) !== String(_bd.card)) return;
   drawer.classList.add("on"); drawer.setAttribute("aria-hidden","false");
   const scrim = $("#boardview .scrim"); if(scrim) scrim.classList.add("on");
+  if(typeof _boardReadOnly!=="undefined" && _boardReadOnly){
+    drawer.innerHTML = boardReadPaint(c);
+    return;
+  }
   const said = _bd.said ? `<div class="cm" role="status" style="border-left:3px solid var(${_bd.said.ok?"--ok":"--err"})">
       <div class="md">${esc(_bd.said.message)}</div></div>` : "";
   // A REMOVED CARD IS GONE, AND THAT IS THE ANSWER — not "this card could not be read" (#384).

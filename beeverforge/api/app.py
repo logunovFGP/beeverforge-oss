@@ -57,6 +57,7 @@ from beeverforge.identity.base import REGISTER_PATH as _REGISTER_PATH
 from beeverforge.observability import health
 from beeverforge.observability.panel_models import PanelPublisher
 from beeverforge.paths import events_file, project_log_dir
+from beeverforge.policy import project_access as access
 from beeverforge.registry import ProjectRegistry
 from beeverforge.runtime.temporal.vocabulary import EngineUnreachable
 
@@ -207,10 +208,23 @@ async def _panel_gate(request: Request, call_next):
     # that follows is gated exactly as before.
     if request.method == "OPTIONS" and request.headers.get("access-control-request-method"):
         return await call_next(request)
-    refused = await _ask_the_gate(request.url.path, _credential_of(request), request.url.query)
+    session = _ProjectSession() if access.ACCESS_FILE in os.environ and _gated(request.url.path) else None
+    if session is None:
+        refused = await _ask_the_gate(request.url.path, _credential_of(request), request.url.query)
+    else:
+        refused = await _ask_the_gate(request.url.path, _credential_of(request), request.url.query,
+                                      session=session)
     if refused is not None:
         return JSONResponse(refused.body, status_code=refused.status)
-    return await call_next(request)
+    if session is None:
+        return await call_next(request)
+    token = access.current.set(session.grant)
+    try:
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    finally:
+        access.current.reset(token)
 
 
 # ── A PREVIEW OF THE PRODUCT, ON HOSTS OF ITS OWN (ADR-0050 D7) ─────────────────────────────────
@@ -476,6 +490,9 @@ async def _preview_router(request: Request, call_next):
 
     dom = preview.domain()
     if dom and preview.under_domain(request.headers.get("host", ""), dom):
+        if access.ACCESS_FILE in os.environ:
+            # Preview hosts use transferable links, outside the panel's OIDC session.
+            return _preview_page(403, "Preview unavailable", "Project isolation is enabled.")
         host = preview.host_of(request.headers.get("host", ""), dom)
         if host is None:
             # UNDER THE PREVIEW DOMAIN, THE PANEL IS NEVER SERVED — not even for a host that names
@@ -724,7 +741,38 @@ def _clear_credential_cookies(response) -> None:
     response.delete_cookie(SECURE_TOKEN_COOKIE, path="/", secure=True)
 
 
-def _gate_verdict(path: str, credential: str, query: str = "") -> _Refusal | None:
+@dataclass
+class _ProjectSession:
+    """Pin the grant to this request. A changed grant ends an existing stream."""
+
+    grant: access.Grant | None = None
+
+    def bind(self, subject) -> _Refusal | None:
+        try:
+            grant = access.resolve(subject)
+            if grant and not grant.operator:
+                # Product conversations and documents are keyed by context repository.
+                # Refuse to serve one product at two different access levels.
+                from beeverforge.product.key import product_key
+
+                levels: dict[str, int] = {}
+                for project in ProjectRegistry().list():
+                    level = (2 if project.name in grant.writable else
+                             1 if project.name in grant.readable else 0)
+                    if levels.setdefault(product_key(project), level) != level:
+                        log.error("Inconsistent panel access across a shared product repository")
+                        return _Refusal(503, {"detail": "Project access policy unavailable"})
+        except (OSError, ValueError, KeyError, RecursionError):
+            log.error("Cannot load the panel project access policy")
+            return _Refusal(503, {"detail": "Project access policy unavailable"})
+        if grant is None or (self.grant is not None and self.grant != grant):
+            return _Refusal(403, {"detail": "Project access denied"})
+        self.grant = grant
+        return None
+
+
+def _gate_verdict(path: str, credential: str, query: str = "", *,
+                  session: _ProjectSession | None = None) -> _Refusal | None:
     """WHO IS THIS, AND MAY THEY READ THAT — the HTTP gate's whole decision, in one function.
 
     None when `credential` opens `path`; otherwise the refusal a request is answered with. This
@@ -752,10 +800,16 @@ def _gate_verdict(path: str, credential: str, query: str = "") -> _Refusal | Non
     if door.unavailable:
         return _Refusal(503, {"detail": door.unavailable})
     if door.open:
+        if session is not None:
+            return _Refusal(503, {"detail": "Project access requires OIDC"})
         return None
     subject = door.subject
     if subject is None:
         return _Refusal(401, _unauthorized(door.provider))
+    if session is not None:
+        refused = session.bind(subject)
+        if refused:
+            return refused
     scopes = _scopes_of(subject)
     wanted = _scope_of_path(path)
     if scopes is not None and wanted is not None and wanted not in scopes:
@@ -848,7 +902,8 @@ def _gated(path: str) -> bool:
     return path.startswith("/api/")
 
 
-async def _ask_the_gate(path: str, credential: str, query: str = "") -> _Refusal | None:
+async def _ask_the_gate(path: str, credential: str, query: str = "", *,
+                        session: _ProjectSession | None = None) -> _Refusal | None:
     """`_gate_verdict`, for whoever is ON THE EVENT LOOP — which is everyone who asks it.
 
     THE ASK LEAVES THE LOOP, ALWAYS, AND THAT WAS DECIDED WITH NUMBERS (2026-09-19, this
@@ -890,7 +945,9 @@ async def _ask_the_gate(path: str, credential: str, query: str = "") -> _Refusal
     and the health check, which present nothing, must not queue with it."""
     if not _gated(path):
         return None
-    return await asyncio.to_thread(_gate_verdict, path, credential, query)
+    if session is None:
+        return await asyncio.to_thread(_gate_verdict, path, credential, query)
+    return await asyncio.to_thread(_gate_verdict, path, credential, query, session=session)
 
 
 def _unauthorized(provider) -> dict:
@@ -1020,6 +1077,8 @@ class _CredentialWatch:
     def __init__(self, path: str, credential: str) -> None:
         self.path = path
         self._credential = credential
+        self.session = (_ProjectSession(access.current.get())
+                        if access.ACCESS_FILE in os.environ else None)
         self._due = _stream_clock() + _STREAM_RECHECK_S
 
     def due(self) -> bool:
@@ -1043,7 +1102,10 @@ class _CredentialWatch:
 
         OFF THE EVENT LOOP, as every ask is: see `_ask_the_gate`."""
         try:
-            refused = await _ask_the_gate(self.path, self._credential)
+            if self.session is None:
+                refused = await _ask_the_gate(self.path, self._credential)
+            else:
+                refused = await _ask_the_gate(self.path, self._credential, session=self.session)
         except Exception as exc:  # noqa: BLE001 — said by name below; a stream must not die mute
             # THE CREDENTIAL NEVER REACHES A LOG. An add-on's exception text is not ours, and
             # "invalid token <the token>" is a sentence somebody would write.
@@ -1311,7 +1373,8 @@ def _actor(request: Request) -> actions.Actor:
     return _actor_of(request, _subject(request), label=_label_of(request))
 
 
-def _actor_of(connection, subject, *, label: str = "") -> actions.Actor:
+def _actor_of(connection, subject, *, label: str = "",
+              grant: access.Grant | None = None) -> actions.Actor:
     """`_actor`, for a subject already resolved — a request's, or a socket's (`HTTPConnection`
     either way, so the conversation is keyed off the same cookies).
 
@@ -1324,9 +1387,10 @@ def _actor_of(connection, subject, *, label: str = "") -> actions.Actor:
     a hint beside it, and dropped for a named one."""
     scopes = _scopes_of(subject)
     known = getattr(subject, "known", False)
+    grant = grant or access.limited()
     return actions.Actor(id=(subject.id or "") if known else "",
                          display=subject.display or subject.id or "panel",
-                         via="panel", admin=True, scopes=scopes,
+                         via="panel", admin=grant is None, scopes=scopes, project_grant=grant,
                          conversation=_conversation_of(connection, subject),
                          label="" if known else label)
 
@@ -1545,6 +1609,19 @@ async def floor_state(project: str = "") -> dict:
     from beeverforge import floor
 
     inputs = await floor.gather(want=floor.EVERYTHING)
+    if access.limited():
+        # The reader memoizes deployment-wide data. Never edit its shared rows.
+        inputs = copy.copy(inputs)
+        if inputs.projects is not None:
+            inputs.projects = access.rows(inputs.projects, "name")
+        if inputs.jobs is not None:
+            inputs.jobs = access.rows(inputs.jobs)
+        if inputs.inbox is not None:
+            inputs.inbox = access.rows(inputs.inbox)
+        if inputs.intake is not None:
+            inputs.intake = {k: v for k, v in inputs.intake.items() if k not in ("watchers", "note")}
+        inputs.engine_error = inputs.engine_address = ""
+        inputs.budget = None
     return floor.state(inputs, project).as_dict()
 
 
@@ -1573,7 +1650,7 @@ def list_projects() -> list[dict]:
             # AND WHY A CARD IS NOT PICKED UP: the labels it must carry one of; empty holds none
             "pickup_requires_any": list(getattr(p, "pickup_requires_any", None) or []),
         }
-        for p in projects
+        for p in projects if access.visible(p.name)
     ]
 
 
@@ -1856,6 +1933,8 @@ async def add_project(body: NewProject, request: Request) -> dict:
 def list_jobs() -> list[dict]:
     jobs: list[dict] = []
     for p in ProjectRegistry().list():
+        if not access.visible(p.name):
+            continue
         d = project_log_dir(p)
         if not d.exists():
             continue
@@ -2057,6 +2136,8 @@ async def attention() -> list[dict]:
     # must not cost the engine's client (`test_the_pages_words_cost_no_engine_import`). A remote
     # box writes its journal elsewhere, so there the engine is always asked.
     rows, complete = await _running_rows() if journal or _boxes_are_remote() else (None, True)
+    if rows is not None:
+        rows = access.rows(rows)
     waiting = [r for r in rows or [] if waits_on_a_person(r)]
     if not held and not waiting:
         return held
@@ -2212,7 +2293,7 @@ async def inbox() -> list[dict]:
 
     out: list[dict] = []
     waiting: list[tuple[dict, dict]] = []  # (the job, its item's `review`), filled after the loop
-    jobs = await tv.list_jobs(client, ns)
+    jobs = access.rows(await tv.list_jobs(client, ns))
     await _stamp_the_acceptances(jobs)
     for j in jobs:
         # WHETHER IT ASKS AT ALL IS THE ENGINE'S ANSWER, read once (#339); the branches below
@@ -2540,6 +2621,8 @@ def board_view(project: str, card: str = "", pr: str = "") -> dict:
     proposal = None
     if (asked := (pr or "").strip()):
         proposal = _pr_detail(proj, asked)
+        if proposal and access.limited():
+            proposal = {**proposal, "can_merge_here": False}
 
     return {
         "project": proj.name,
@@ -3191,8 +3274,22 @@ async def stream(ws: WebSocket) -> None:
         return
 
 
-    await ws.accept()
     project = (ws.query_params.get("project") or "").strip()
+    grant = watch.session.grant if watch.session else None
+    if grant and grant.operator:
+        grant = None
+    if grant and project and project not in grant.readable:
+        await ws.close(code=1008, reason="not_allowed")
+        return
+
+    def for_recipient(snapshot: dict) -> dict:
+        if grant is None or snapshot.get("projects") is None:
+            return snapshot
+        # This snapshot can be shared across subscribers from different teams.
+        return {**snapshot, "projects": [p for p in snapshot["projects"]
+                                         if p.get("name") in grant.readable]}
+
+    await ws.accept()
     last: dict = {}
     queue = _broadcast.subscribe()
     _broadcast.wants(project)
@@ -3207,7 +3304,12 @@ async def stream(ws: WebSocket) -> None:
             except ValueError:
                 continue
             if isinstance(asked, dict) and "project" in asked:
-                project = str(asked.get("project") or "").strip()
+                wanted = str(asked.get("project") or "").strip()
+                if grant and wanted and wanted not in grant.readable:
+                    await queue.put((_CREDENTIAL_ENDED, {"why": "not_allowed", "status": 403,
+                                                        "detail": "Project access denied"}))
+                    return
+                project = wanted
                 last = {}  # everything is new to this subscriber
                 _broadcast.wants(project)
 
@@ -3235,8 +3337,9 @@ async def stream(ws: WebSocket) -> None:
         # immediately instead of waiting for the next thing to change. A stream that only carries
         # deltas makes an empty screen indistinguishable from a quiet factory.
         await ws.send_text(json.dumps({"kind": "hello", "tick": _STREAM_TICK}))
-        first = await asyncio.to_thread(_stream_snapshot, project)
-        await ws.send_text(json.dumps({"kind": "update", "project": project, **first}))
+        initial = project
+        first = for_recipient(await asyncio.to_thread(_stream_snapshot, initial))
+        await ws.send_text(json.dumps({"kind": "update", "project": initial, **first}))
         last = first
         while True:
             # THE DIFF IS STILL PER SUBSCRIBER, because two people watching the same project may
@@ -3252,6 +3355,7 @@ async def stream(ws: WebSocket) -> None:
                 return
             if for_project != project:
                 continue
+            snap = for_recipient(snap)
             changed = {k: v for k, v in snap.items() if last.get(k) != v}
             if changed:
                 await ws.send_text(json.dumps({"kind": "update", "project": project, **changed}))
@@ -3301,7 +3405,9 @@ async def product_stream(ws: WebSocket) -> None:
     if said_no is not None:
         await ws.close(code=_close_code(said_no["why"]), reason=said_no["why"])
         return
-    actor = _actor_of(ws, await asyncio.to_thread(_subject_of, presented))
+    grant = gate.session.grant if gate.session else None
+    actor = _actor_of(ws, await asyncio.to_thread(_subject_of, presented),
+                      grant=grant if grant and not grant.operator else None)
     await ws.accept()
     from beeverforge.api import product_chat
 
@@ -3556,12 +3662,16 @@ async def temporal_jobs() -> dict:
     try:
         tv, addr, ns = _temporal()
     except RuntimeError as exc:
+        if access.limited():
+            return {"connected": False, "jobs": None}
         return {"connected": False, "error": str(exc), "jobs": None, "build": build}
     jobs: list[dict] | None = None
     try:
         client = await tv.connect()
-        jobs = await tv.list_jobs(client, ns)
+        jobs = access.rows(await tv.list_jobs(client, ns))
         await _stamp_the_acceptances(jobs)
+        if access.limited():
+            return {"connected": True, "jobs": jobs}
         return {
             "connected": True, "address": addr, **_engine_ui(tv), "build": build,
             "jobs": jobs,
@@ -3583,6 +3693,8 @@ async def temporal_jobs() -> dict:
         }
     except Exception as exc:  # engine unreachable — never break the panel, but don't hide it
         logging.getLogger("beeverforge.panel").warning("temporal_jobs failed: %r", exc)
+        if access.limited():
+            return {"connected": False, "jobs": jobs}
         return {"connected": False, "address": addr, "error": str(exc)[:200], "jobs": jobs,
                 "build": build}
 
@@ -3652,6 +3764,9 @@ async def temporal_stream(request: Request) -> StreamingResponse:
         try:
             tv, addr, ns = _temporal()
         except RuntimeError as exc:
+            if access.limited():
+                yield 'data: {"connected":false,"jobs":null}\n\n'
+                return
             yield f"data: {json.dumps({'connected': False, 'error': str(exc), 'jobs': None})}\n\n"
             return
         client = None
@@ -3663,7 +3778,7 @@ async def temporal_stream(request: Request) -> StreamingResponse:
                 if client is None:
                     client = await tv.connect()
                 now = asyncio.get_event_loop().time()
-                if not slow or now - slow_at >= _STREAM_SLOW_S:
+                if not access.limited() and (not slow or now - slow_at >= _STREAM_SLOW_S):
                     # `intake` answers `known: False` on its own when a schedule cannot be read,
                     # so a failed read reaches the page as "I could not check" rather than as a
                     # stale answer wearing a fresh timestamp.
@@ -3682,8 +3797,9 @@ async def temporal_stream(request: Request) -> StreamingResponse:
                     slow = {"intake": await _floor_reading.intake_cached(client),
                             "build": _build_report()}
                     slow_at = now
-                frame = {"connected": True, "address": addr, **_engine_ui(tv),
-                         "jobs": await tv.list_jobs(client, ns), **slow}
+                frame = {"connected": True, "jobs": access.rows(await tv.list_jobs(client, ns))}
+                if not access.limited():
+                    frame.update(address=addr, **_engine_ui(tv), **slow)
             except Exception as exc:  # engine blip — emit a disconnected frame, retry
                 logging.getLogger("beeverforge.panel").warning("temporal_stream: %r", exc)
                 # THIS IS NO LONGER A RECONNECT, and it reads like one — so it says so here
@@ -3719,6 +3835,8 @@ async def temporal_stream(request: Request) -> StreamingResponse:
                 tv.forget_jobs()
                 frame = {"connected": False, "address": addr, "error": str(exc)[:200],
                          "jobs": None, "build": _build_report()}
+                if access.limited():
+                    frame = {"connected": False, "jobs": None}
             payload = json.dumps(frame, sort_keys=True)
             if payload != last:
                 yield f"data: {payload}\n\n"
@@ -3810,7 +3928,7 @@ async def decisions() -> list[dict]:
             status_code=503, detail=f"durable engine unreachable: {str(exc)[:150]}"
         ) from exc
     out: list[dict] = []
-    for j in await tv.list_jobs(client, ns):
+    for j in access.rows(await tv.list_jobs(client, ns)):
         act = j.get("action") or {}
         if act.get("decision"):
             out.append({"project": j.get("project"), "issue": j.get("issue"),
@@ -3934,10 +4052,13 @@ def _publish_after(name: str) -> None:
     publisher = the_panel_publisher()
 
     async def go() -> None:
+        token = access.current.set(None)
         try:
             await publisher.changed()
         except Exception as exc:  # telemetry never fails the work it describes
             log.warning("panel: publishing after %s failed (%s)", name, str(exc)[:160])
+        finally:
+            access.current.reset(token)
 
     try:
         loop = asyncio.get_running_loop()
@@ -4038,7 +4159,8 @@ def product_projects() -> list[dict]:
     `enabled` as TRUE — a project that declares `product:` at all has the role on — and a list
     that defaulted the other way would hide projects the actions then happily served, which is
     the "fix one, forget the neighbour" shape this codebase keeps paying for."""
-    return [{"name": p.name} for p in ProjectRegistry().list() if _has_product_role(p)]
+    return [{"name": p.name} for p in ProjectRegistry().list()
+            if access.visible(p.name) and _has_product_role(p)]
 
 
 def _has_product_role(project) -> bool:
@@ -4382,7 +4504,9 @@ def whoami(request: Request) -> dict:
     panel token. It is not the same as `[]`, and a front end must not read it as "no areas"."""
     subject = _subject(request)
     scopes = _scopes_of(subject)
+    grant = access.limited()
     return {"id": subject.id, "display": subject.display or subject.id or "",
+            **({"read_only_projects": sorted(grant.readable - grant.writable)} if grant else {}),
             "known": subject.known,
             "scopes": sorted(scopes) if scopes is not None else None,
             # WHERE TO END THIS SESSION, when the deployment has a login to end (#33). Null on a
@@ -4823,9 +4947,17 @@ def auth_callback(request: Request, code: str = "", state: str = "", error: str 
         error_description=error_description)
     if login.refused:
         log.warning("BEEVERFORGE_OIDC_LOGIN_REFUSED %s", login.refused)
-        response = PlainTextResponse(f"login refused: {login.refused}", status_code=401)
-        response.delete_cookie(_sso.FLIGHT_COOKIE, path="/auth/")
-        return response
+        rejected = PlainTextResponse(f"login refused: {login.refused}", status_code=401)
+        rejected.delete_cookie(_sso.FLIGHT_COOKIE, path="/auth/")
+        return rejected
+    if access.ACCESS_FILE in os.environ:
+        refusal = _ProjectSession().bind(login.subject)
+        if refusal:
+            denied = PlainTextResponse(refusal.body["detail"], status_code=refusal.status,
+                                       headers=_NO_CACHE)
+            denied.delete_cookie(_sso.FLIGHT_COOKIE, path="/auth/")
+            _clear_credential_cookies(denied)
+            return denied
     log.info("BEEVERFORGE_OIDC_LOGIN %s (%s) logged in", login.subject.id, login.subject.display)
     response = RedirectResponse(login.next_path, status_code=302, headers=_NO_CACHE)
     response.delete_cookie(_sso.FLIGHT_COOKIE, path="/auth/")
@@ -5034,6 +5166,8 @@ async def readyz() -> JSONResponse:
     Bounded by `health.deadline()`; each dependency is asked at most once per `health.WINDOW_S`,
     one question at a time, and never on a thread of the executor the gate's verdict uses."""
     status, body = await health.answer(health.READY_PATH)
+    if access.ACCESS_FILE in os.environ:
+        body = {"ready": status == 200}
     return JSONResponse(body, status_code=status, headers=_NO_CACHE)
 
 

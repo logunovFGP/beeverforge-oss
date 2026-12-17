@@ -459,6 +459,11 @@ def cost_dashboard(project: str | None = None, table_name: str | None = None, *,
     except Exception as exc:  # noqa: BLE001 — the dashboard degrades to empty, never 500s
         log.warning("metrics scan failed for %s: %s", table_name or "the configured sink", exc)
         records, failed = [], exc
+    from beeverforge.policy import project_access
+
+    if project_access.limited():
+        records = [r for r in records
+                   if project_access.visible(r.get("pk") or r.get("project") or "")]
     payload = dashboard(records, project=project)
     chosen = payload["project"]
     language = language_of(chosen) if (language_of is not None and chosen) else None

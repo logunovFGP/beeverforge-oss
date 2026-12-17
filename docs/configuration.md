@@ -245,6 +245,9 @@ ARM/Graviton). Defined in `infra/terraform/panel_apprunner.tf`, OFF by default.
     provider's own session outlives it, so the next login is usually silent. A misconfigured row
     refuses every request with a 503 naming the variable, never falls back to open; a token
     deployment's variables are ignored on an `oidc` one.
+    To limit teams to their own projects and a shared read-only board, configure
+    [project permissions and Authentik](project-access.md). Copy the issuer exactly,
+    including a trailing slash when the provider publishes one.
   - The URL is **stable** — it doesn't change on redeploy/restart.
 - **Update the panel after code changes:** rebuild the amd64 image with a new tag and
   re-apply with the new `TF_VAR_panel_apprunner_image_tag` (auto-deploy is off, so the tag

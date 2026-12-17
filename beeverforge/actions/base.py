@@ -28,6 +28,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from beeverforge.policy.project_access import Grant
+
 # ── the codes a front end maps ───────────────────────────────────────────────────────────────────
 #
 # A CLOSED SET, and `beeverforge/api/app.py` holds a status for every member — asserted by a test,
@@ -183,6 +185,7 @@ class Actor:
     #: `perform`'s audit line prints it, as `label=`, beside the credential that was really used.
     #: Empty for a named person, whose name is the provider's and not theirs to change.
     label: str = ""
+    project_grant: Grant | None = field(default=None, repr=False)
 
     def may_enter(self, scope: str) -> bool:
         """Whether this actor may act in `scope`. Unscoped actors may enter anywhere."""

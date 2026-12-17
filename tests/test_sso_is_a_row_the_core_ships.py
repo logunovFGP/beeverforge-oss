@@ -81,7 +81,7 @@ class Issuer:
 
     def fetch(self, url: str) -> dict:
         self.fetched[url] += 1
-        if url == f"{self.issuer}/.well-known/openid-configuration":
+        if url == f"{self.issuer.removesuffix('/')}/.well-known/openid-configuration":
             return self.discovery()
         if url == f"{self.issuer}/keys":
             return self.jwks()
@@ -227,6 +227,18 @@ def test_a_token_for_another_client_is_nobody(issuer):
     """The same provider issues tokens for every application in the company. One minted for the
     expenses app must not open this panel."""
     assert provider(issuer).identify(credential=issuer.token(aud="expenses-app")) is None
+
+
+def test_authentik_issuer_keeps_its_slash_except_in_the_discovery_path():
+    issuer = Issuer("https://auth.example/application/o/board/")
+    identity = provider(issuer)
+    who = identity.identify(credential=issuer.token())
+    assert who is not None and who.id == "ana@acme.example"
+    assert issuer.fetched[issuer.issuer + ".well-known/openid-configuration"] == 1
+    assert identity.identify(credential=issuer.token(iss=issuer.issuer[:-1])) is None
+    oidc.reset_cache()
+    issuer.published_issuer = issuer.issuer[:-1]
+    assert identity.identify(credential=issuer.token()) is None
 
 
 def test_a_token_from_another_issuer_is_nobody(issuer):

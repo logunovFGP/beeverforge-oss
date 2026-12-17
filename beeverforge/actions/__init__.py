@@ -410,7 +410,11 @@ async def perform(name: str, *, by: Actor, **params: object) -> Outcome:
                 reason=NOT_THE_INSTALLATIONS,
             )
 
-        if found.needs_admin and not by.admin:
+        grant = by.project_grant
+        if grant is not None:
+            if found.installation or not grant.allows(key, params.get("project")):
+                return refused(DENIED, "Project access denied", reason=OUT_OF_SCOPE)
+        elif found.needs_admin and not by.admin:
             log.warning("DENIED %s by %s (%s)", key, by, _loggable(key, params))
             return refused(
                 DENIED,

@@ -23,11 +23,40 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any, ClassVar
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 
 from beeverforge.observability import logs
+from beeverforge.policy import project_access as access
+
+# A new endpoint must have its project handling reviewed before team access.
+# FastAPI has already decoded and matched path parameters here, including v1 aliases.
+_FILTERED = frozenset({
+    "whoami", "vocabulary", "list_actions", "list_projects", "product_projects",
+    "list_jobs", "attention", "inbox", "floor_state", "decisions", "cost_metrics",
+    "temporal_jobs", "temporal_stream",
+})
+_PROJECT_READS = frozenset({
+    "floor_state", "board_view", "open_loops", "channel_messages", "job_events",
+    "job_stream", "job_detail", "product_system", "product_documents",
+    "product_search", "product_document_file", "product_attachment_limits",
+    "product_attachment",
+})
+
+
+def _team_route(request: Request, endpoint: str, grant: access.Grant) -> bool:
+    if request.method == "POST":
+        # Only the action catalogue validates a team member's write target.
+        return endpoint == "act"
+    if request.method != "GET":
+        return False
+    if "project" in request.path_params:
+        return endpoint in _PROJECT_READS and request.path_params["project"] in grant.readable
+    if endpoint in {"cost_metrics", "floor_state"}:
+        project = request.query_params.get("project")
+        return not project or project in grant.readable
+    return endpoint in _FILTERED
 
 
 class AboutItsProject(APIRoute):
@@ -46,11 +75,17 @@ class AboutItsProject(APIRoute):
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
-        if "project" not in self.param_convertors:
+        named = "project" in self.param_convertors
+        if not named and not self.path.startswith("/api/"):
             return handler
         gated = type(self).gated
 
         async def about_its_project(request: Request) -> Response:
+            grant = access.limited()
+            if grant and not _team_route(request, self.endpoint.__name__, grant):
+                raise HTTPException(403, "Project access denied")
+            if not named:
+                return await handler(request)
             project = str(request.path_params.get("project") or "")
             if gated(request.url.path):
                 logs.freshen_products()

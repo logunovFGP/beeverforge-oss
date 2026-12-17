@@ -181,7 +181,7 @@ class Settings:
         if "openid" not in scopes:
             scopes.insert(0, "openid")
         return cls(
-            issuer=get(ISSUER_ENV).rstrip("/"),
+            issuer=get(ISSUER_ENV),
             client_id=get(CLIENT_ID_ENV),
             client_secret=get(CLIENT_SECRET_ENV),
             redirect_url=get(REDIRECT_ENV),
@@ -462,11 +462,13 @@ class OidcIdentity:
     # ── verification ──────────────────────────────────────────────────────────────────────────
 
     def _discovery(self) -> dict | str:
-        url = f"{self.settings.issuer}/.well-known/openid-configuration"
+        # OIDC Discovery §4.1 removes the terminating slash only for constructing
+        # this URL. Authentik includes it in both the issuer and the signed iss.
+        url = f"{self.settings.issuer.removesuffix('/')}/.well-known/openid-configuration"
         doc = _CACHE.get(url, self._fetch)
         if doc is None:
             return f"the identity provider's discovery document could not be read at {url}"
-        published = str(doc.get("issuer", "") or "").rstrip("/")
+        published = doc.get("issuer")
         if published != self.settings.issuer:
             # THE SPEC'S OWN CHECK, and the one that catches a tenant typo on Entra: the document
             # a wrong tenant serves names a different issuer, and every token it would verify
@@ -581,7 +583,12 @@ class OidcIdentity:
 
     def _groups(self, claims: dict) -> tuple[str, ...]:
         raw = claims.get(self.settings.groups_claim)
-        names = [raw] if isinstance(raw, str) else [str(g) for g in (raw or []) if g is not None]
+        if isinstance(raw, str):
+            names = [raw]
+        elif isinstance(raw, list) and all(isinstance(g, str) for g in raw):
+            names = raw
+        else:
+            return ()
         out: list[str] = []
         for name in names:
             mapped = self.settings.group_map.get(name, name)

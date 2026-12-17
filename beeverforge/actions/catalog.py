@@ -83,7 +83,9 @@ def _project(name: str):
     try:
         return registry.get(name), None
     except KeyError:
-        known = ", ".join(p.name for p in registry.list()) or "none"
+        from beeverforge.policy.project_access import visible
+
+        known = ", ".join(p.name for p in registry.list() if visible(p.name)) or "none"
         return None, refused(
             NOT_FOUND,
             f"there is no project called {name!r} on this deployment — it knows: {known}.",
@@ -7434,6 +7436,8 @@ async def _card_move(*, project: str, issue: str, column: str, by: Actor) -> Out
     if not wanted:
         return refused(INVALID, "say which column to move it to — the board's own name for it.")
     if await asyncio.to_thread(_into_done, board, wanted):
+        if by.project_grant is not None:
+            return refused(DENIED, "Only an operator can mark a delivery complete.")
         return await _delivered_by_hand(proj, tracker, board, issue, column=wanted, by=by)
     key, bad = await asyncio.to_thread(_operators_column, proj, board, wanted)
     if bad:
@@ -12647,7 +12651,7 @@ CATALOG: dict[str, ActionSpec] = {
             name="card_move",
             summary="move a card to another column — this is how work is queued",
             run=_card_move,
-            refuses=(INVALID, NOT_FOUND, CONFLICT, UNAVAILABLE),
+            refuses=(INVALID, NOT_FOUND, CONFLICT, UNAVAILABLE, DENIED),
             required=("project", "issue", "column"),
             choose_when="to queue a card or put it back in the backlog — and, into Done, to say "
                         "that the change of a card whose pull request merged is live after the "

@@ -1,0 +1,10 @@
+{
+  "admin_groups": ["bf-operators"],
+  "shared_read_only": ["omega"],
+  "teams": {
+    "bf-alfa": ["a", "b", "c", "d"],
+    "bf-delta": ["e", "f", "g", "h", "i", "j"],
+    "bf-bravo": ["k", "l", "m", "n", "o"],
+    "bf-charlie": ["p", "q", "r", "s", "t"]
+  }
+}
