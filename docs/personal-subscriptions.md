@@ -5,6 +5,9 @@ one subscription at a time. A board ticket uses the connection its creator selec
 opening the card. Other users' settings, project defaults, shared API keys and the deployment's
 Claude token pool cannot replace that connection.
 
+The [provider research backlog](research/provider-options.md) covers the proposed
+local Claude Code workflow, Z.ai, MiniMax and OpenRouter. These options are deferred.
+
 ## For the person submitting tickets
 
 ### Connect Codex in your browser
