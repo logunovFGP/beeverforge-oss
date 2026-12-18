@@ -54,6 +54,8 @@ class Subject:
     #: Group or role names the provider asserts. Empty for providers that carry no groups; policy
     #: must work without them, because the first provider has none and the buyer's has dozens.
     groups: tuple[str, ...] = field(default_factory=tuple)
+    # Stable issuer/sub fingerprint, independent of the configurable display/login claim.
+    personal_id: str = field(default="", repr=False, compare=False)
 
     @property
     def known(self) -> bool:

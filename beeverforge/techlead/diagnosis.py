@@ -91,11 +91,13 @@ def diagnose(project, *, issue: str, state: str = "", note: str = "", tracker=No
         "(The repo could not be checked out — reason from the failure + ticket.)\n\n"
     ) + "Produce your HandOff json."
     try:
-        res = build_techlead(project).diagnose(
-            sandbox=judging_worktree(project, root=tmp),
-            workspace=Workspace(path=tmp, branch=branch if on_branch else base,
-                                base_branch=base),
-            situation=situation)
+        from beeverforge import personal
+        with personal.for_ticket(getattr(project, "name", ""), issue):
+            res = build_techlead(project).diagnose(
+                sandbox=judging_worktree(project, root=tmp),
+                workspace=Workspace(path=tmp, branch=branch if on_branch else base,
+                                    base_branch=base),
+                situation=situation)
         # `issue=num`: any suggested command must target THIS ticket, or it is dropped — an
         # operator is never instructed, in the factory's voice, to act on a hallucinated ref.
         return parse_handoff(_final_text(res), issue=num)

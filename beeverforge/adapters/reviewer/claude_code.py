@@ -81,7 +81,9 @@ class ClaudeCodeReviewer(ReviewerAdapter):
                                        phase="review", project=review_input.ticket.repo)
         except PromptTooLarge as exc:
             return ReviewResult(decision="rejected", score=0, summary=str(exc))
-        rc, out = sandbox.run(
+        from beeverforge.personal_box import invoke
+        rc, out = invoke(
+            "claude_code", sandbox.run,
             workspace=workspace,
             # THROUGH THE BOX'S SEAM, like the executor. `harness_path` (ADR-0037 D2a) exists
             # because PATH cannot be relied on inside a CLIENT's image — and this reviewer had
@@ -239,6 +241,9 @@ class ClaudeCodeReviewer(ReviewerAdapter):
                # NO MCP SERVER OF THE ACCOUNT: the reviewer builds its own command, and was the one
                # Claude role still started with every server the account running the CLI reaches.
                *(shlex.quote(a) for a in NO_MCP_SERVERS)]
+        from beeverforge import personal
+        if personal.current():
+            cmd += ["--setting-sources", "''"]
         if self.model:
             cmd += [shlex.quote(f"--model={self.model}")]  # flag and value as one token
         return " ".join(cmd)

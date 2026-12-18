@@ -7323,6 +7323,13 @@ async def _card_create(*, project: str, title: str, by: Actor, body: str = "",
         from beeverforge.product.requester import forge_identity_for
 
         who = forge_identity_for(proj, by.id, tracker) or by.id
+        from beeverforge import personal
+        if personal.enabled():
+            from beeverforge.adapters.tracker.local import LocalTracker
+            if not isinstance(tracker, LocalTracker) or not by.personal_id:
+                raise personal.Unavailable("Personal tickets require OIDC and a local board.")
+            return tracker.create_ticket(title=name, body=(body or "").strip(), author=by.id,
+                                         requester=who, personal_id=by.personal_id)
         try:
             ref = tracker.create_ticket(title=name, body=(body or "").strip(),
                                         author=by.id, requester=who)

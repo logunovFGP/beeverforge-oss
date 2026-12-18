@@ -1630,8 +1630,14 @@ class WorktreeSandbox(SandboxAdapter):
             tmp = tmpdir_of(workspace, stop)
             tmp.mkdir(parents=True, exist_ok=True)
             env.update(stop.env(), TMPDIR=str(tmp))
+        from beeverforge import personal
+        private = personal.current() is not None or personal.enabled()
+        if private:
+            from beeverforge.personal_box import command_for
+            argv = command_for(self, workspace, command)
+            env = {}
         proc = subprocess.Popen(
-                command, shell=True, cwd=workspace.path,
+                argv if private else command, shell=not private, cwd=workspace.path,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, errors="replace", bufsize=1,
                 env=env, **own_group(stop),

@@ -966,7 +966,7 @@ VOCABULARY_PATH = "/api/v1/vocabulary"
 #: have to guess — which for a scoped credential means rendering the dashboard it may not read and
 #: filling it with 403s. The vocabulary is the words either surface renders with (#783): the same
 #: on every deployment of a version, but for the panel's name.
-_UNSCOPED_ROUTES = ("/api/whoami", VOCABULARY_PATH)
+_UNSCOPED_ROUTES = ("/api/whoami", VOCABULARY_PATH, "/api/me/subscription")
 
 #: Path prefixes that belong to the product area. Everything else under `/api/` is the FLOOR, by
 #: default and on purpose: a route added later is out of a scoped credential's reach until
@@ -1391,6 +1391,7 @@ def _actor_of(connection, subject, *, label: str = "",
     return actions.Actor(id=(subject.id or "") if known else "",
                          display=subject.display or subject.id or "panel",
                          via="panel", admin=grant is None, scopes=scopes, project_grant=grant,
+                         personal_id=getattr(subject, "personal_id", "") if known else "",
                          conversation=_conversation_of(connection, subject),
                          label="" if known else label)
 
@@ -4505,7 +4506,10 @@ def whoami(request: Request) -> dict:
     subject = _subject(request)
     scopes = _scopes_of(subject)
     grant = access.limited()
+    from beeverforge import personal
     return {"id": subject.id, "display": subject.display or subject.id or "",
+            **({"personal_accounts": True} if personal.enabled() and
+               getattr(subject, "personal_id", "") else {}),
             **({"read_only_projects": sorted(grant.readable - grant.writable)} if grant else {}),
             "known": subject.known,
             "scopes": sorted(scopes) if scopes is not None else None,
@@ -4513,6 +4517,40 @@ def whoami(request: Request) -> dict:
             # token deployment: there is nothing to sign out of, and a page must not draw a door.
             "logout": _sso.LOGOUT_PATH
             if (_login_provider() is not None or _has_form_login()) else None}
+
+
+class SubscriptionChange(BaseModel):
+    model_config = {"extra": "forbid"}
+    action: str
+    provider: str = ""
+
+
+@app.post("/api/me/subscription", dependencies=_AUTH)
+def personal_subscription(body: SubscriptionChange, request: Request) -> JSONResponse:
+    """Only an authenticated person may see or change their own connection."""
+    import sqlite3
+
+    from beeverforge import personal
+
+    if not personal.enabled():
+        raise HTTPException(404, "Personal accounts are disabled.")
+    owner = _actor(request).personal_id
+    if not owner or not request.headers.get("authorization", "").startswith("Bearer "):
+        raise HTTPException(403, "Individual OIDC sign-in required.")
+    try:
+        if body.action == "connect":
+            result = personal.begin(owner, body.provider)
+        elif body.action in ("disconnect", "status"):
+            if body.action == "disconnect":
+                personal.disconnect(owner)
+            result = personal.account(owner)
+        else:
+            raise HTTPException(400, "Unknown account action.")
+    except personal.Unavailable as exc:
+        raise HTTPException(400, str(exc)) from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "The private account store is unavailable.") from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _has_form_login() -> bool:

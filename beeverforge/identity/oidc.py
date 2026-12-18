@@ -579,7 +579,9 @@ class OidcIdentity:
         if not ident:
             return None
         display = str(claims.get("name") or claims.get("preferred_username") or ident).strip()
-        return Subject(id=ident, display=display or ident, via=KIND, groups=self._groups(claims))
+        from beeverforge.personal import principal
+        return Subject(id=ident, display=display or ident, via=KIND, groups=self._groups(claims),
+                       personal_id=principal(self.settings.issuer, claims.get("sub")))
 
     def _groups(self, claims: dict) -> tuple[str, ...]:
         raw = claims.get(self.settings.groups_claim)

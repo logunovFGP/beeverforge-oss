@@ -1167,7 +1167,50 @@ function paintSession(){
   el.style.display="";
   el.title="who this browser is signed in as — Sign out ends the session on this deployment";
   el.innerHTML=`<span id="whoTxt">${esc(sessionWho()||"signed in")}</span>`
+    +(me.personal_accounts?`<button class="btn sm ghost" id="myAccount" onclick="mySubscription()">My account</button>`:"")
     +` · <a id="signOut" href="${esc(safeUrl(me.logout))}">Sign out</a>`}
+
+async function mySubscription(action="status",provider=""){
+  if(action==="disconnect"&&!confirm("Disconnect this account? Existing tickets will stop at the next agent call. Running calls can finish."))return;
+  const title="<h3>My account</h3>";
+  const close='<button class="btn sm ghost" onclick="closeModal()">Close</button>';
+  modal(title+'<p id="accountWait" role="status">Checking your connection…</p>'+close);
+  const wait=$("#accountWait");
+  let data;
+  try{
+    const r=await mfetch("/api/me/subscription",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({action,provider})});
+    data=await r.json();
+    if(!r.ok)throw new Error(typeof data.detail==="string"?data.detail:"Account unavailable.");
+  }catch(e){
+    if(wait.isConnected)wait.textContent=e.message;
+    return;
+  }
+  if(!wait.isConnected)return;
+  const refresh='<button class="btn sm" onclick="mySubscription()">Refresh connection</button>';
+  const name=p=>p==="codex"?"Codex":"Claude Code";
+  if(data.code){
+    modal(title+`<p>Connect ${name(provider)} for ${esc(sessionWho())}</p>
+      <ol><li>Open your private sign-in terminal on the board host.</li>
+      <li>Enter this one-time pairing code at the prompt. It expires in 10 minutes.
+      <p><code style="overflow-wrap:anywhere;user-select:all">${esc(data.code)}</code></p></li>
+      <li>Follow the official CLI sign-in, then refresh below.</li></ol>
+      <p class="sub">Keep the code private. Never paste a provider key or token into the board.</p>`+
+      refresh+" "+close);
+    return;
+  }
+  const controls=data.provider
+    ?`<button class="btn sm ghost" onclick="mySubscription('disconnect')">Disconnect</button>`
+    :`<button class="btn sm" onclick="mySubscription('connect','codex')">Connect Codex</button>
+       <button class="btn sm" onclick="mySubscription('connect','claude_code')">Connect Claude Code</button>`;
+  modal(title+`<p>${esc(sessionWho())} · <strong>${data.provider?name(data.provider)+" linked":"No subscription linked"}</strong></p>
+    <p>New tickets you open use your subscription for planning, implementation, review and retries.
+    Your provider applies its usage limits and any extra usage settings.</p>
+    <p class="sub">Use only your own account on trusted projects. The official CLI keeps its login
+    on this host. Disconnecting blocks future calls on existing tickets, even after relinking.
+    Disconnecting also removes this host’s private CLI profile.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">${controls} ${close}</div>`);
+}
 
 // THE PROJECT LIST, READ — OR KEPT (#298). The boot read was `.catch(()=>[])`, so a registry that
 // could not be read drew "no projects yet — register the first one" over a deployment full of

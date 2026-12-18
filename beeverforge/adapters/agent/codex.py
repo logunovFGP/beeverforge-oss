@@ -104,6 +104,10 @@ class CodexAdapter:
     ) -> None:
         self.model = model or os.environ.get("BEEVERFORGE_EXECUTOR_MODEL") or None
         self.planner_model = os.environ.get("BEEVERFORGE_PLANNER_MODEL") or self.model
+        from beeverforge import personal
+        if personal.current():
+            self.planner_model = self.model = None
+            full_access = False
         self.log_dir = log_dir
         #: the project's language for anything a human reads (agent/roles.py)
         self.language = language
@@ -236,9 +240,10 @@ class CodexAdapter:
                else [harness, "exec"])
         if resume_session:
             cmd += ["resume", shlex.quote(resume_session)]
+        from beeverforge import personal
         cmd += [
             "--json",                       # JSONL events on stdout (parsed best-effort)
-            "-o", _LAST_MESSAGE_FILE,       # the final message, schema-free
+            *([] if personal.current() else ["-o", _LAST_MESSAGE_FILE]),
             "--skip-git-repo-check",        # the workspace is a checkout, not always a repo root
             # NO MCP SERVER IS A ROLE'S: the account's own configuration declares its servers and
             # plugins, and every role was started with them. Not read; the login still is.
@@ -255,6 +260,8 @@ class CodexAdapter:
         # rust-v0.157.1, and measured on both 2026-10-17: the old resume exits 2; this one parses,
         # and the session's rollout records `workspace-write` for it — `read-only` for a resume
         # of the same session with no sandbox option at all.
+        if personal.current():
+            cmd += ["-c", shlex.quote('forced_login_method="chatgpt"')]
         if self.full_access:
             cmd += ["--dangerously-bypass-approvals-and-sandbox"]
         elif resume_session:
@@ -292,7 +299,9 @@ class CodexAdapter:
         command = self._cli(prompt, harness=sandbox.harness_path("codex"),
                             model=model, sandbox_mode=sandbox_mode,
                             resume_session=resume_session, prompt_path=prompt_path)
-        code, out = sandbox.run(workspace=workspace, command=command, timeout=_TIMEOUT)
+        from beeverforge.personal_box import invoke
+        code, out = invoke("codex", sandbox.run, workspace=workspace, command=command,
+                           timeout=_TIMEOUT)
         if timed_out(code, out):
             # Codex has NO turn cap, so this wall is its only effort bound — see the module
             # docstring. Reported as an impediment with the cause named, never a bare failure.
@@ -301,11 +310,16 @@ class CodexAdapter:
         # The final message comes from the FILE, not the event stream — that contract is
         # documented, the event schema is not. Read it back through the sandbox: on a container
         # sandbox the host cannot see this path.
-        _, last = sandbox.run(
-            workspace=workspace,
-            command=f"cat {_LAST_MESSAGE_FILE} 2>/dev/null; rm -f {_LAST_MESSAGE_FILE}",
-            timeout=60,
-        )
+        from beeverforge import personal
+        if personal.current():
+            # A judging checkout is read-only and may be shared by concurrent readers.
+            last = _last_agent_message(_parse_jsonl(out))
+        else:
+            _, last = sandbox.run(
+                workspace=workspace,
+                command=f"cat {_LAST_MESSAGE_FILE} 2>/dev/null; rm -f {_LAST_MESSAGE_FILE}",
+                timeout=60,
+            )
         summary = (last or "").strip()
 
         events = _parse_jsonl(out)

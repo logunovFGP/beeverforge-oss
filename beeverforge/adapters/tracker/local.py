@@ -331,7 +331,8 @@ class LocalTracker:
     # ---- writes --------------------------------------------------------------------------
 
     def create_ticket(self, *, title: str, body: str, author: str = "",
-                      requester: str = "", column: str = "") -> str:
+                      requester: str = "", column: str = "", personal_id: str = "",
+                      expected_profile: str = "") -> str:
         """Open a card and return `#N`. The number is per project and taken under the write lock.
 
         `author`, `requester` and `column` are this row's own arguments and are absent from the
@@ -346,6 +347,10 @@ class LocalTracker:
                 "requester, created_at, updated_at) VALUES (?,?,?,?,'open',?,?,?,?,?)",
                 (self.project, ref, (title or "").strip(), body or "", key,
                  (author or "").strip(), (requester or "").strip(), when, when))
+            if personal_id:
+                from beeverforge import personal
+                personal.bind(conn, self.project, ref, personal_id,
+                              expected_profile=expected_profile)
         return f"#{ref}"
 
     def update_body(self, ref: str, body: str) -> None:

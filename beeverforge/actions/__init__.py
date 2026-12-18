@@ -426,6 +426,15 @@ async def perform(name: str, *, by: Actor, **params: object) -> Outcome:
         # and before it runs, on a project whose product started before its code — a refusal
         # somebody can act on, where running it would fail in a clone, a board or a box with a
         # sentence about that
+        if key in {"card_edit", "card_move", "card_comment"}:
+            from beeverforge import personal
+            if personal.enabled():
+                try:
+                    account = personal.ticket(str(params.get("project")), str(params.get("issue")))
+                    if not by.personal_id or by.personal_id != account.owner:
+                        return refused(DENIED, "Only the owner can change this personal run.")
+                except personal.Unavailable as exc:
+                    return refused(DENIED, str(exc))
         if waits_for_code(found):
             waiting = _waiting_for_its_code(params.get("project"), key)
             if waiting:

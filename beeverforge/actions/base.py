@@ -186,6 +186,7 @@ class Actor:
     #: Empty for a named person, whose name is the provider's and not theirs to change.
     label: str = ""
     project_grant: Grant | None = field(default=None, repr=False)
+    personal_id: str = field(default="", repr=False)
 
     def may_enter(self, scope: str) -> bool:
         """Whether this actor may act in `scope`. Unscoped actors may enter anywhere."""

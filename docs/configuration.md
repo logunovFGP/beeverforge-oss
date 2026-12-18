@@ -33,6 +33,10 @@ the `beeverforge-aws` package's own `docs/runbook.md` (incident response on that
 
 ## 1. Agent credential pool (token failover)
 
+For individual Codex or Claude Code subscriptions on a trusted Linux board, see
+[personal subscriptions](personal-subscriptions.md). That opt-in mode pins each new
+card to its creator's private CLI login and disables shared credential fallback.
+
 The coding agent's credentials live in **SSM Parameter Store** (SecureString, free) as a
 **JSON array** — so one exhausted or revoked token fails over to the next before the job
 pauses (see [`autonomous-flow.md`](autonomous-flow.md)).

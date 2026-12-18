@@ -532,11 +532,15 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
             else int(os.environ.get("BEEVERFORGE_MAX_TURNS", "200"))
         )
         self.log_dir = log_dir  # if set, the per-job transcript is written here
-        self._pool = _load_agent_token_pool()  # credential failover pool (may be 1)
+        from beeverforge import personal
+        self._personal = personal.current() is not None
+        if self._personal:
+            self.planner_model = self.executor_model = self.model = None
+        self._pool = [] if self._personal else _load_agent_token_pool()
         #: which of the harness's credentials the store refuses: the run is refused instead, by
         #: name (`_invoke`, review of #822) — with nothing in the pool the CLI would read the
         #: next variable by itself, and with a pool the boxes would withhold its token
-        self._refused = _refused_credentials()
+        self._refused = {} if self._personal else _refused_credentials()
         self._ti = 0  # index of the token currently in use (sticky across roles)
 
     @staticmethod
@@ -816,6 +820,8 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
             *(shlex.quote(a) for a in NO_MCP_SERVERS),
             "--max-turns", str(_CHAT_MAX_TURNS if phase == "chat" else self.max_turns),
         ]
+        if self._personal:
+            cmd += ["--setting-sources", "''"]
         if system or system_path:
             # THE STABLE PART OF THE PROMPT, as a system prompt the API caches on its own; staged
             # as a file like the prompt when the box has the channel, on argv otherwise
@@ -1007,7 +1013,7 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
                     # run cold.
                     key = (_snapshot_session(sess, self._safe(t.repo), self._safe(t.id),
                                              sandbox=sandbox, workspace=workspace)
-                           if phase in _RESUMABLE_PHASES else "")
+                           if not self._personal and phase in _RESUMABLE_PHASES else "")
                     res.resume_handle = _encode_handle(phase, sess, key)
                 return res
             # Rotate to the next credential (wrapping around), CONTINUING the same session rather
@@ -1041,6 +1047,8 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
         succeed, AND the session's transcript must actually be in the box afterwards — passing
         --resume for a session the CLI can't find errors the whole invocation (audit HIGH), which
         would turn a resumable pause into a bogus hold. Missing/failed anything → run cold."""
+        if self._personal:
+            return ""  # don't import a shared transcript into a private profile
         h = _decode_handle(getattr(context, "resume_handle", "") or "")
         if not h or h.get("phase") != phase:
             return ""
@@ -1079,7 +1087,9 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
                             system=system, system_path=system_path)
         timeout = _CHAT_TIMEOUT if phase == "chat" else _EXECUTE_TIMEOUT
         if listened is None:
-            rc, out = sandbox.run(workspace=workspace, command=command, timeout=timeout)
+            from beeverforge.personal_box import invoke
+            rc, out = invoke("claude_code", sandbox.run, workspace=workspace,
+                             command=command, timeout=timeout)
         else:
             rc, out = self._run_listened(sandbox, workspace, command, timeout, listened)
         if streamed:
@@ -1132,7 +1142,9 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
         if lent:
             sandbox.stop = listened.stop
         try:
-            return sandbox.run(workspace=workspace, command=command, timeout=timeout, **kwargs)
+            from beeverforge.personal_box import invoke
+            return invoke("claude_code", sandbox.run, workspace=workspace,
+                          command=command, timeout=timeout, **kwargs)
         finally:
             if lent:
                 sandbox.stop = None

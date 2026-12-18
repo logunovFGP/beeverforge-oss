@@ -64,7 +64,7 @@ import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from beeverforge import plugins
+from beeverforge import personal, plugins
 from beeverforge.adapters.agent.roles import RoleSpec
 
 log = logging.getLogger("beeverforge.roles")
@@ -410,6 +410,8 @@ def _role_envs(role: str) -> tuple[str, str, str]:
 
 def harness_kind(project=None, role: str = "executor") -> str:
     """Which harness serves `role` for this project, by the documented resolution order."""
+    if account := personal.current():
+        return account.provider
     harness_env, _, default = _role_envs(role)
     return (
         (os.environ.get(harness_env) or "").strip()
@@ -426,6 +428,8 @@ def model_for(project=None, role: str = "executor") -> str | None:
 
     The value is passed to the harness UNVALIDATED and uninterpreted (see `Project.model`).
     """
+    if personal.current():
+        return None  # deployment defaults may name a different vendor's model
     _, model_env, _ = _role_envs(role)
     return (
         (os.environ.get(model_env) or "").strip()
@@ -435,6 +439,8 @@ def model_for(project=None, role: str = "executor") -> str | None:
 
 
 def _build(kind: str, **kw: object):
+    if personal.enabled() and not personal.current():
+        raise personal.Unavailable("Personal mode requires a ticket created by its owner.")
     builder = HARNESSES.get(kind) or plugins.builder('harness', kind, builtin=HARNESSES)
     if builder is None:
         _known = ', '.join(plugins.known('harness', HARNESSES))
@@ -563,6 +569,8 @@ def build_reviewer(project=None):
     from beeverforge.adapters.reviewer.harness import HarnessReviewer
 
     kind = harness_kind(project, "reviewer")
+    if personal.enabled() and not personal.current():
+        raise personal.Unavailable("Personal review requires a bound ticket.")
     _register_native_reviewers()
     native = NATIVE_REVIEWERS.get(kind)
     if native is not None:

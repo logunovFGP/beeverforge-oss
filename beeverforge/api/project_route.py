@@ -48,7 +48,7 @@ _PROJECT_READS = frozenset({
 def _team_route(request: Request, endpoint: str, grant: access.Grant) -> bool:
     if request.method == "POST":
         # Only the action catalogue validates a team member's write target.
-        return endpoint == "act"
+        return endpoint in {"act", "personal_subscription"}
     if request.method != "GET":
         return False
     if "project" in request.path_params:

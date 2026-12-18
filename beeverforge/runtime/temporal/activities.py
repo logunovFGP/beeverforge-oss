@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from beeverforge import gitpin
+from beeverforge import gitpin, personal
 from beeverforge.adapters.board.columns import CANONICAL_COLUMNS
 from beeverforge.adapters.channel.registry import channel_destination
 from beeverforge.adapters.sandbox.registry import installed_box_traits, remote_box
@@ -646,7 +646,8 @@ def _watch_for(inp: RunJobInput) -> HarnessWatch | None:
                 "the %r box cannot be read while it runs, so %s#%s runs unwatched — a stall in "
                 "this pass stays invisible until the wall", inp.sandbox, inp.project, inp.issue)
             return None
-        harness = harness_kind(_project_or_none(inp.project), "executor")
+        harness = (personal.ticket(inp.project, inp.issue).provider if personal.enabled()
+                   else harness_kind(_project_or_none(inp.project), "executor"))
         return HarnessWatch(harness=harness, project=inp.project, issue=inp.issue)
     except Exception as exc:  # noqa: BLE001 — a watcher is advisory; never fail a job to build one
         activity.logger.warning("could not build a harness watcher for %s#%s (%s)",
@@ -869,6 +870,24 @@ def _running_previews(kind: str):
         return ()
 
 
+def _personal_run(fn):
+    """Bind inside the activity thread, including every retry and second review."""
+    from functools import wraps
+
+    @wraps(fn)
+    def run(inp, *args, **kwargs):
+        try:
+            with personal.for_ticket(inp.project, inp.issue, inp.sandbox):
+                return fn(inp, *args, **kwargs)
+        except personal.Unavailable as exc:
+            return RunResult(ticket_id=inp.issue, state=JobState.ON_HOLD,
+                             pr_url=getattr(inp, "pr_url", "") or "", merge_refused=True,
+                             code_changed=False, note=str(exc))
+
+    return run
+
+
+@_personal_run
 def _do_run_job(inp: RunJobInput, run_id: str | None = None,
                 watch: HarnessWatch | None = None, stop: Stop | None = None) -> RunResult:
     # BY TRAIT, NOT BY NAME. `if inp.sandbox == "fargate"` stood here, and it meant a third box
@@ -1190,6 +1209,15 @@ _REFS_LOOKED_UP = 8
 
 
 def _do_preflight(inp: PreflightInput) -> PreflightVerdict:
+    try:
+        with personal.for_ticket(inp.project, inp.issue):
+            return _bound_preflight(inp)
+    except personal.Unavailable as exc:
+        # The actual job will park before launching an agent.
+        return PreflightVerdict(reasons=str(exc))
+
+
+def _bound_preflight(inp: PreflightInput) -> PreflightVerdict:
     """Judge the ticket BEFORE launching any Fargate. Every failure path returns fit+degraded
     — the gate can only ever help; it must never become a new way to block the pipeline. ONE
     EXCEPTION (#1025): a card that names open cards nobody decided it waits for, or that could
@@ -2239,6 +2267,7 @@ def _do_split(inp: SplitInput) -> str:
     named = _named_columns(project, "todo", "backlog")
     refs: list[str] = []
     stragglers: list[str] = []  # created but NOT positively queued — every claim below wears this
+    parent_account = personal.ticket(inp.project, parent_ref) if personal.enabled() else None
     for i, child in enumerate(children):
         # DETERMINISTIC title → find-or-create reuses an existing child on a re-run instead
         # of duplicating it (idempotent split). The LLM framing goes in the body.
@@ -2247,7 +2276,11 @@ def _do_split(inp: SplitInput) -> str:
             title=title, body=_child_body(child, parent_ref, i + 1, n, carried=carried,
                                           limit=limit, parent_url=parent_url, title=title,
                                           generation=generation,
-                                          front=front, after=list(refs)))
+                                          front=front, after=list(refs)),
+            **({"personal_id": parent_account.owner, "expected_profile": parent_account.profile}
+               if parent_account else {}))
+        if parent_account and personal.ticket(inp.project, ref) != parent_account:
+            raise _split_refused("Child ticket belongs to another subscription.")
         refs.append(ref)
         _link_safe(tracker, parent_ref, ref)  # native parent→child (traceability + decision idem)
         queued = False
@@ -3695,6 +3728,7 @@ async def review_pr(inp: ReviewPassInput) -> RunResult:
     )
 
 
+@_personal_run
 def _run_review_pass(inp: ReviewPassInput, run_id: str | None = None) -> RunResult:
     project = ProjectRegistry().get(inp.project)
     repo, _ = _ref_repo(project, inp.issue)  # C-18: it reads where the card's PR lives
@@ -3971,6 +4005,7 @@ def _rerun_after_a_pass_that_changed_nothing(forge_of, inp: CiRepairInput, resul
     return result.model_copy(update={"note": f"{result.note}; {added}" if result.note else added})
 
 
+@_personal_run
 def _run_ci_repair(inp: CiRepairInput, run_id: str | None = None,
                    ci_log: str | None = None) -> RunResult:
     project = ProjectRegistry().get(inp.project)
@@ -5775,11 +5810,12 @@ def _do_coordinate(item: CoordinatorItem) -> dict:
     )
     tmp = Path(tempfile.mkdtemp(prefix="beeverforge-coordinator-"))
     try:
-        res = _judge_for(item.project).advise(
-            sandbox=judging_worktree(_project_or_none(item.project), root=tmp),
-            workspace=Workspace(path=tmp, branch="main", base_branch="main"),
-            situation=situation,
-        )
+        with personal.for_ticket(item.project, item.issue):
+            res = _judge_for(item.project).advise(
+                sandbox=judging_worktree(_project_or_none(item.project), root=tmp),
+                workspace=Workspace(path=tmp, branch="main", base_branch="main"),
+                situation=situation,
+            )
         advice = parse_advice(_sizer_result_text(res))
     except Exception as exc:  # noqa: BLE001 — the decision still parks; it just parks unexplained
         activity.logger.warning("could not read the coordinator's advice for %s (%s)",
