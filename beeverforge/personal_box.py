@@ -74,13 +74,17 @@ def _private(account: personal.Account) -> list[str]:
     return _base() + ["--bind", str(account.directory), _HOME, "--chdir", _HOME]
 
 
-def login(account: personal.Account) -> None:
+def login_command(account: personal.Account) -> list[str]:
     config = ".codex" if account.provider == "codex" else ".claude"
     (account.directory / config).mkdir(mode=0o700, exist_ok=True)
+    return _private(account) + _cli(account)
+
+
+def login(account: personal.Account) -> None:
     auth = ["login", "--device-auth"] if account.provider == "codex" else ["auth", "login"]
     # Inherit only this terminal. Never relay a link, a device code or a token through HTTP.
     print("Sign in to your own subscription using the provider's official CLI.", flush=True)
-    if subprocess.run(_private(account) + _cli(account) + auth, env={}).returncode:
+    if subprocess.run(login_command(account) + auth, env={}).returncode:
         raise personal.Unavailable("Provider sign-in failed. Start again from My account.")
     verify(account)
 

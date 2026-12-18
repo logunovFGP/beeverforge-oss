@@ -432,9 +432,10 @@ async def perform(name: str, *, by: Actor, **params: object) -> Outcome:
                 try:
                     account = personal.ticket(str(params.get("project")), str(params.get("issue")))
                     if not by.personal_id or by.personal_id != account.owner:
-                        return refused(DENIED, "Only the owner can change this personal run.")
+                        return refused(DENIED, "Only the owner can change this personal run.",
+                                       reason=OUT_OF_SCOPE)
                 except personal.Unavailable as exc:
-                    return refused(DENIED, str(exc))
+                    return refused(DENIED, str(exc), reason=OUT_OF_SCOPE)
         if waits_for_code(found):
             waiting = _waiting_for_its_code(params.get("project"), key)
             if waiting:

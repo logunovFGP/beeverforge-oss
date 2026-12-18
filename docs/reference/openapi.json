@@ -3243,6 +3243,55 @@
         "deprecated": true
       }
     },
+    "/api/me/subscription": {
+      "post": {
+        "summary": "Personal Subscription",
+        "description": "Only an authenticated person may see or change their own connection.",
+        "operationId": "personal_subscription_api_me_subscription_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/actions": {
       "get": {
         "summary": "List Actions",
@@ -9101,6 +9150,30 @@
         "type": "object",
         "title": "StationWord",
         "description": "One station of the line. `two_stage_only`: a single-agent project does not have it."
+      },
+      "SubscriptionChange": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "default": ""
+          },
+          "attempt": {
+            "type": "string",
+            "title": "Attempt",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "SubscriptionChange"
       },
       "SuggestionRefusal": {
         "properties": {

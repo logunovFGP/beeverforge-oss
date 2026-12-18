@@ -48,6 +48,7 @@ from starlette.routing import compile_path
 
 from beeverforge import __version__, actions, doors, former_names
 from beeverforge.api import read_models
+from beeverforge.api.device_login import BrowserSignIns
 from beeverforge.api.project_route import AboutItsProject
 from beeverforge.contracts.project import Project
 from beeverforge.floor import reading as _floor_reading
@@ -113,6 +114,7 @@ async def _the_panel_publishes(_app: FastAPI):
         yield
     finally:
         actions.stop_telling(_publish_after)
+        await _browser_signins.close()
         _panel_loop = None
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -4519,14 +4521,18 @@ def whoami(request: Request) -> dict:
             if (_login_provider() is not None or _has_form_login()) else None}
 
 
+_browser_signins = BrowserSignIns()
+
+
 class SubscriptionChange(BaseModel):
     model_config = {"extra": "forbid"}
     action: str
     provider: str = ""
+    attempt: str = ""
 
 
 @app.post("/api/me/subscription", dependencies=_AUTH)
-def personal_subscription(body: SubscriptionChange, request: Request) -> JSONResponse:
+async def personal_subscription(body: SubscriptionChange, request: Request) -> JSONResponse:
     """Only an authenticated person may see or change their own connection."""
     import sqlite3
 
@@ -4534,16 +4540,42 @@ def personal_subscription(body: SubscriptionChange, request: Request) -> JSONRes
 
     if not personal.enabled():
         raise HTTPException(404, "Personal accounts are disabled.")
-    owner = _actor(request).personal_id
+    owner = (await asyncio.to_thread(_actor, request)).personal_id
     if not owner or not request.headers.get("authorization", "").startswith("Bearer "):
         raise HTTPException(403, "Individual OIDC sign-in required.")
     try:
-        if body.action == "connect":
-            result = personal.begin(owner, body.provider)
+        if body.action.startswith("browser_"):
+            if (request.url.scheme != "https"
+                    and request.url.hostname not in {"localhost", "127.0.0.1", "::1"}):
+                raise HTTPException(403, "Browser sign-in requires HTTPS or localhost.")
+            if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+                raise HTTPException(403, "Open My account on this board.")
+        if body.action == "browser_start":
+            if body.provider != "codex":
+                raise HTTPException(400, "Browser sign-in is available for Codex only.")
+            if (await asyncio.to_thread(personal.account, owner))["provider"]:
+                raise HTTPException(409, "Disconnect the linked account before switching.")
+            result = _browser_signins.start(owner)
+        elif body.action == "browser_status":
+            result = _browser_signins.find(owner, body.attempt).status()
+        elif body.action == "browser_cancel":
+            if body.attempt:
+                _browser_signins.find(owner, body.attempt)
+            await _browser_signins.stop(owner)
+            result = await asyncio.to_thread(personal.account, owner)
+        elif body.action == "connect":
+            if body.provider not in personal.PROVIDERS:
+                raise HTTPException(400, "Choose Codex or Claude Code.")
+            await _browser_signins.stop(owner)
+            result = await asyncio.to_thread(personal.begin, owner, body.provider)
         elif body.action in ("disconnect", "status"):
             if body.action == "disconnect":
-                personal.disconnect(owner)
-            result = personal.account(owner)
+                await _browser_signins.stop(owner)
+                await asyncio.to_thread(personal.disconnect, owner)
+            result = await asyncio.to_thread(personal.account, owner)
+            pending = _browser_signins.active.get(owner)
+            if pending and pending.task and not pending.task.done():
+                result["browser_pending"] = True
         else:
             raise HTTPException(400, "Unknown account action.")
     except personal.Unavailable as exc:

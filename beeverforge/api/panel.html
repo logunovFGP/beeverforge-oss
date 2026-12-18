@@ -1170,6 +1170,96 @@ function paintSession(){
     +(me.personal_accounts?`<button class="btn sm ghost" id="myAccount" onclick="mySubscription()">My account</button>`:"")
     +` · <a id="signOut" href="${esc(safeUrl(me.logout))}">Sign out</a>`}
 
+async function subscriptionRequest(action,provider="",attempt=""){
+  const r=await mfetch("/api/me/subscription",{method:"POST",cache:"no-store",
+    headers:{"content-type":"application/json"},body:JSON.stringify({action,provider,attempt})});
+  const data=await r.json();
+  if(!r.ok)throw new Error(typeof data.detail==="string"?data.detail:"Account unavailable.");
+  return data;
+}
+
+let codexAttempt=null;
+function stopDeviceLogin(){
+  const flow=codexAttempt;
+  if(!flow)return;
+  codexAttempt=null;
+  clearTimeout(flow.timer);
+  if(flow.attempt){
+    return subscriptionRequest("browser_cancel","",flow.attempt).catch(()=>{});
+  }
+}
+
+async function connectCodex(){
+  const flow={attempt:"",timer:0};
+  codexAttempt=flow;
+  modal(`<h3>Connect Codex</h3>
+    <p>Sign in with your own ChatGPT account for ${esc(sessionWho())}.</p>
+    <div id="deviceStep"></div><p class="sub" id="deviceStatus" role="status">Requesting a secure code…</p>
+    <button class="btn sm ghost" id="cancelLogin">Cancel sign-in</button>`);
+  const step=$("#deviceStep"), status=$("#deviceStatus"), cancel=$("#cancelLogin");
+  $("#modal").addEventListener("close",()=>{
+    if(codexAttempt===flow&&!$("#modal").open)stopDeviceLogin();
+  },{once:true});
+  cancel.onclick=async()=>{cancel.disabled=true;await stopDeviceLogin();if(step.isConnected)mySubscription()};
+  const active=()=>codexAttempt===flow&&step.isConnected&&$("#modal").open;
+  function fail(message){
+    if(!active())return;
+    step.textContent="";
+    status.textContent=message;
+    cancel.textContent="Back to My account";
+  }
+  async function poll(){
+    if(!active()){if(codexAttempt===flow)stopDeviceLogin();return}
+    try{
+      const result=await subscriptionRequest("browser_status","",flow.attempt);
+      if(!active())return;
+      if(result.state==="linked"){
+        codexAttempt=null;
+        await mySubscription();
+        return;
+      }
+      if(result.state==="waiting"){
+        if(!step.childElementCount){
+          step.innerHTML=`<p>1. Copy this code. Keep it private.</p>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px">
+            <code id="deviceCode" style="font-size:1.4em;letter-spacing:.06em;user-select:all;overflow-wrap:anywhere"></code>
+            <button class="btn sm ghost" id="copyDevice">Copy code</button></div>
+            <p>2. Enter it on OpenAI’s website and approve the sign-in. This window will update automatically.</p>
+            <a class="btn" target="_blank" rel="noopener noreferrer" href="https://auth.openai.com/codex/device">Open ChatGPT ↗</a>
+            <p class="sub">If prompted, allow device code login in ChatGPT security settings. Never enter a code someone else sent you.</p>`;
+          const code=$("#deviceCode"),copy=$("#copyDevice");
+          code.textContent=result.user_code;
+          copy.onclick=async()=>{
+            try{await navigator.clipboard.writeText(code.textContent);copy.textContent="Copied"}
+            catch(_){window.getSelection().selectAllChildren(code);copy.textContent="Select and copy"}
+          };
+          status.textContent="Waiting for approval in ChatGPT…";
+        }
+        const seconds=result.expires_in;
+        cancel.textContent="Cancel sign-in ("+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+")";
+      }else if(result.state==="closing"){
+        step.textContent="";status.textContent="Closing the expired sign-in…";
+      }else if(result.state==="starting"){
+        if(step.childElementCount){step.textContent="";status.textContent="Checking the saved login…"}
+      }else{
+        fail(result.state==="expired"?"This code expired. Start again to get a new one.":
+          "Sign-in didn’t finish. Check that device code login is allowed in ChatGPT, then try again.");
+        return;
+      }
+      flow.timer=setTimeout(poll,2000);
+    }catch(_){fail("Couldn’t check the sign-in. Return to My account and try again.")}
+  }
+  try{
+    const started=await subscriptionRequest("browser_start","codex");
+    flow.attempt=started.attempt;
+    if(!active()){
+      await subscriptionRequest("browser_cancel","",flow.attempt).catch(()=>{});
+      return;
+    }
+    await poll();
+  }catch(e){fail(e.message)}
+}
+
 async function mySubscription(action="status",provider=""){
   if(action==="disconnect"&&!confirm("Disconnect this account? Existing tickets will stop at the next agent call. Running calls can finish."))return;
   const title="<h3>My account</h3>";
@@ -1178,10 +1268,7 @@ async function mySubscription(action="status",provider=""){
   const wait=$("#accountWait");
   let data;
   try{
-    const r=await mfetch("/api/me/subscription",{method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({action,provider})});
-    data=await r.json();
-    if(!r.ok)throw new Error(typeof data.detail==="string"?data.detail:"Account unavailable.");
+    data=await subscriptionRequest(action,provider);
   }catch(e){
     if(wait.isConnected)wait.textContent=e.message;
     return;
@@ -1201,8 +1288,13 @@ async function mySubscription(action="status",provider=""){
   }
   const controls=data.provider
     ?`<button class="btn sm ghost" onclick="mySubscription('disconnect')">Disconnect</button>`
-    :`<button class="btn sm" onclick="mySubscription('connect','codex')">Connect Codex</button>
-       <button class="btn sm" onclick="mySubscription('connect','claude_code')">Connect Claude Code</button>`;
+    :data.browser_pending
+    ?`<p>A Codex sign-in is open. Finish it in the original tab or cancel it here.</p>
+       <button class="btn sm ghost" onclick="mySubscription('browser_cancel')">Cancel pending sign-in</button> ${refresh}`
+    :`<button class="btn sm" onclick="connectCodex()">Connect Codex</button>
+       <button class="btn sm ghost" onclick="mySubscription('connect','claude_code')">Claude Code · terminal required</button>
+       <details style="width:100%"><summary>Other options</summary>
+       <button class="btn sm ghost" onclick="mySubscription('connect','codex')">Pair Codex in a terminal</button></details>`;
   modal(title+`<p>${esc(sessionWho())} · <strong>${data.provider?name(data.provider)+" linked":"No subscription linked"}</strong></p>
     <p>New tickets you open use your subscription for planning, implementation, review and retries.
     Your provider applies its usage limits and any extra usage settings.</p>

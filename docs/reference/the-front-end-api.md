@@ -203,7 +203,26 @@ means any credential the deployment issued.
 | GET | `/api/v1/vocabulary` | every credential | the words the server owns, and the name this deployment gives its panel (below) |
 | GET | `/api/v1/whoami` | every credential | who this credential is, and which areas it may act in |
 | GET | `/api/whoami` | every credential | deprecated alias of `/api/v1/whoami` |
+| POST | `/api/me/subscription` | every credential | manage the signed-in user's subscription, requires an individual OIDC bearer and personal mode |
 <!-- routes:end -->
+
+### Personal subscription actions
+
+Display **My account** only when `whoami` returns `personal_accounts: true`. Send a JSON
+object with `action` and the relevant fields to `POST /api/me/subscription` on the same origin.
+The panel derives the account from the OIDC bearer. Never log, cache or share response bodies.
+
+* `status` returns `provider` (null, `codex` or `claude_code`) and optionally `browser_pending`.
+* `browser_start` takes `provider: "codex"` and returns a temporary `attempt` identifier.
+  Poll `browser_status` with that identifier. While `state` is `waiting`, display the
+  short-lived `user_code`, `verification_url` and `expires_in` (seconds). Clear them on
+  every transition away from waiting. Keep polling during `starting` or `closing`.
+  The terminal states are `linked`, `failed`, `expired` and `cancelled`.
+* `browser_cancel` cancels the supplied `attempt` or the current user's pending request
+  when the original tab is lost. Browser actions require HTTPS or loopback.
+* `connect` takes a `provider` and returns a short-lived pairing code for the private
+  terminal. `disconnect` removes the current user's link and cancels pending enrollment.
+  See [personal subscriptions](../personal-subscriptions.md) for setup and provider limits.
 
 **Payloads.** The API describes its own HTTP routes at `/openapi.json` (and `/docs`), served
 whether or not the default front end is on, and the same description is committed with the code

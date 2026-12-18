@@ -159,6 +159,13 @@ def pair(code: str) -> None:
     """Run only on the user's interactive terminal, never inside an HTTP request."""
     from beeverforge.personal_box import login
 
+    with pairing(code) as linked:
+        login(linked)
+
+
+@contextmanager
+def pairing(code: str):
+    """Reserve one private home and publish it only after verified provider login."""
     digest = _digest(code)
     nonce = secrets.token_hex(32)
     with connect(write=True) as db:
@@ -175,7 +182,7 @@ def pair(code: str) -> None:
     path.mkdir(mode=0o700)
     linked = Account(row["owner"], row["pending"], profile)
     try:
-        login(linked)
+        yield linked
         with connect(write=True) as db:
             change = db.execute("""UPDATE personal_accounts SET provider=pending,profile=?,
                                 pending=NULL,digest=NULL,expires=NULL

@@ -7,22 +7,37 @@ Claude token pool cannot replace that connection.
 
 ## For the person submitting tickets
 
-1. Sign in to the BeeverForge panel with your work identity. Open **My account** beside
-   **Sign out**. Choose **Connect Codex** or **Connect Claude Code**.
-2. Open the private sign-in terminal your board operator provides. Enter the one-time pairing
-   code from your own panel. It expires in ten minutes. Never use a code sent by a colleague.
-3. Complete the official CLI's browser sign-in with a subscription you are authorized to use.
-   Codex uses the ChatGPT device flow. Claude Code uses its own interactive login. Keep all
-   provider codes in the browser or official CLI. Never paste credentials into BeeverForge.
-4. Return to **My account** and select **Refresh connection**. A linked account means
-   the terminal verified the connection during pairing. The worker checks again before
-   each agent call. Sign-in status cannot guarantee available quota or an unexpired session.
-5. Open **Board** and create a new card on a project you can write to. Include a description,
+### Connect Codex in your browser
+
+1. Sign in to the panel with your own work identity. Select **My account → Connect Codex**.
+2. Copy the one-time code. Select **Open ChatGPT**. Check that the address is
+   `https://auth.openai.com/codex/device` and enter the code there. Never enter a code
+   someone else sent you. Approve with the ChatGPT account you intend to use for tickets.
+3. Keep the panel dialog open. It changes to **Codex linked** automatically once the
+   official SDK confirms approval and the worker's CLI verifies the saved login.
+   The panel never asks for a password, API key, OAuth token or browser cookie.
+
+If you cannot authorize, check **Settings → Security** in ChatGPT. Your workspace
+administrator may need to enable [device code login](https://developers.openai.com/codex/auth/).
+Cancel the pending sign-in before starting over. An expired or denied request never links
+the profile. You can also use **Other options → Pair Codex in a terminal** if available.
+
+### Connect Claude Code
+
+[Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance) restrict
+third-party Claude.ai login. **Claude Code · terminal required** starts the existing
+pairing flow. Enter the board's pairing code in your private sign-in terminal within
+ten minutes. Complete the official Claude Code login there, then select **Refresh connection**
+on the board. Use only a subscription you are authorized to use.
+
+### Use the linked subscription
+
+1. Open **Board** and create a new card on a project you can write to. Include a description,
    acceptance criteria and test cases. Moving the card into the project's pickup column can
    start subscription use. Planning, coding, review, follow-up passes and retries count toward
    the same provider account. Keep extra usage disabled with the provider if you require a hard
    subscription limit. The integration cannot enforce a provider-side spending limit.
-6. Use **Disconnect** to revoke future calls and remove the separate local CLI profile.
+2. Use **Disconnect** to revoke future calls and remove the separate local CLI profile.
    A call already running can finish. Switching providers requires disconnecting first.
    To use a new connection, open a new ticket. A relink cannot silently restart an older job.
    This action does not cancel your subscription or sign you out on your personal device.
@@ -37,6 +52,9 @@ deployment credentials. This change does not enroll current users or bind histor
   and login command. Use the same trusted local filesystem and non-root service identity.
   Keep the board, profile directory and service configuration outside all project checkouts.
   Use HTTPS outside loopback. Keep the project policy and human merge gates in force.
+  Run a single panel process. Device challenges exist only in its memory, are tied to
+  the initiating identity and attempt, and expire within ten minutes. Up to eight may run
+  at once. Exclude account requests and responses from proxy recording and analytics.
 * Use local trackers and the Linux `worktree` runner. Install bubblewrap at
   `/usr/bin/bwrap` with working unprivileged namespaces and the official CLI for each offered
   provider under `/usr/bin` or `/usr/local/bin`. Its resolved path must stay under `/usr`.
@@ -46,8 +64,17 @@ deployment credentials. This change does not enroll current users or bind histor
   and their configuration loaded, run the following as the service identity.
 
 ```sh
+uv pip install --python "$(command -v python)" -r requirements-codex-browser.txt
 python -m beeverforge.personal enable
 ```
+
+The optional [SDK requirements](../requirements-codex-browser.txt) install the official
+OpenAI Python SDK. The panel uses its device-code login and cancellation methods over
+standard input and output. It launches the same isolated system Codex CLI as ticket jobs.
+No additional listening port, callback proxy, API key or OpenRouter account is required.
+The tested SDK and Linux CLI versions are both 0.178.0. Login requires outbound
+connectivity from the host to OpenAI. If setup fails, verify the CLI installation,
+SDK version, bubblewrap support, HTTPS and the identity provider configuration.
 
 Restart panel and worker together. Do not mix old and new workers on a personal board.
 Enabling adds two tables inside the existing local board database and creates
@@ -56,8 +83,9 @@ marker keeps calls blocked if the profile directory disappears. Treat the databa
 directory and marker as a unit when restoring. Never remove either marker to force a
 personal ticket through the shared account path. Keep any backups private and encrypted.
 
-Provide each user an authenticated, non-recorded terminal restricted to the following single
-command, using a fixed service environment and the installed interpreter's absolute path.
+For Claude Code or optional Codex terminal pairing, provide an authenticated terminal
+with recording disabled. Restrict it to the command below, using a fixed service
+environment and the installed interpreter's absolute path.
 
 ```sh
 python -I -m beeverforge.personal login
@@ -66,8 +94,7 @@ python -I -m beeverforge.personal login
 Use an existing restricted terminal or forced-command service. Disable arbitrary shell access,
 environment overrides, command arguments, file transfer and port forwarding for that entry point.
 Do not give users the service password or a shell as the worker. The user completes sign-in
-directly in the vendor binary. A browser-only deployment needs a separate secure terminal
-integration. Do not send sign-in material through email, board comments or support logs.
+directly in the vendor binary. Do not send sign-in material by email or through board comments.
 
 ## Scope and safeguards
 
@@ -97,13 +124,22 @@ integration. Do not send sign-in material through email, board comments or suppo
 
 ## Verification and references
 
-Run `pytest -q tests/test_personal_subscriptions.py tests/test_panel_project_permissions.py`
-in a disposable Linux environment. The parallel CLI test uses bubblewrap as a non-root user
-and simulated responses. For a live rollout, verify both provider sign-ins, account
+Run these checks in a disposable Linux environment.
+
+```sh
+pytest -q tests/test_browser_subscriptions.py tests/test_personal_subscriptions.py tests/test_panel_project_permissions.py
+```
+
+The parallel CLI test uses bubblewrap as a non-root user and simulated responses.
+For a live rollout, verify both provider sign-ins, account
 revocation, usage controls and one harmless test card per provider with consenting test users.
 Keep production delivery disabled until your normal review and release checks pass.
 
 * [OpenAI Codex authentication](https://developers.openai.com/codex/auth/)
+* [Official Python SDK](https://pypi.org/project/openai-codex/0.178.0/)
+* [Device challenge and cancellation protocol](https://developers.openai.com/codex/app-server/)
+* [Browser sign-in implementation](../beeverforge/api/device_login.py)
+* [Browser enrollment tests](../tests/test_browser_subscriptions.py)
 * [Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
 * [Claude Code authentication](https://code.claude.com/docs/en/authentication)
 * [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)

@@ -1,0 +1,3 @@
+# Optional SDK for the OIDC panel's Codex device flow. Match the tested CLI.
+# https://pypi.org/project/openai-codex/0.178.0/
+openai-codex==0.178.0
